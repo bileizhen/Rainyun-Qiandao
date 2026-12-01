@@ -3317,8 +3317,6 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                             continue
                     # 雨云自研人机验证：点一下「点击验证」才会放行
                     if try_click_human_verify():
-                        logger_adapter.info(
-                            f"检测到人机验证弹窗，已点击『点击验证』（第 {human_verify_clicks} 次）")
                         time.sleep(2)
                 logger_adapter.warning("等待签到完成中...")
             else:

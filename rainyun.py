@@ -3079,6 +3079,48 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             SHOOT_XP = ("//*[contains(normalize-space(text()), '点击验证')"
                         " or contains(normalize-space(text()), '请完成验证')]")
 
+            # 雨云用的是 Cap.js 的 <cap-widget>，触发按钮在 shadowRoot 里的
+            # .captcha-trigger，状态在 .captcha[data-state]（idle / error / ...）。
+            # Cap 要求真实鼠标事件（isTrusted），JS 合成的 click 会被忽略。
+            JS_CAP_INFO = """
+            const w = document.querySelector('cap-widget');
+            if (!w || !w.shadowRoot) return null;
+            const trig = w.shadowRoot.querySelector('.captcha-trigger');
+            if (!trig) return null;
+            const box = w.shadowRoot.querySelector('.captcha');
+            const r = trig.getBoundingClientRect();
+            return {
+              x: r.left + r.width / 2,
+              y: r.top + r.height / 2,
+              w: r.width,
+              h: r.height,
+              disabled: trig.hasAttribute('disabled'),
+              state: (box && box.getAttribute('data-state')) || 'idle',
+              label: (trig.textContent || '').trim()
+            };
+            """
+
+            def _click_at(x, y):
+                """在视口坐标上发真实鼠标点击（Cap 只认真实事件）。"""
+                try:
+                    from selenium.webdriver.common.actions.action_builder import ActionBuilder
+                    ab = ActionBuilder(driver)
+                    ptr = ab.add_pointer_input('mouse', 'mouse')
+                    ptr.create_pointer_move(duration=0, x=int(x), y=int(y), origin='viewport')
+                    ptr.create_pointer_down(button=0)
+                    ptr.create_pointer_up(button=0)
+                    ab.perform()
+                    return True
+                except Exception:
+                    pass
+                try:
+                    from selenium.webdriver.common.action_chains import ActionChains
+                    ActionChains(driver).move_by_offset(int(x), int(y)).click().perform()
+                    ActionChains(driver).move_by_offset(-int(x), -int(y)).perform()
+                    return True
+                except Exception:
+                    return False
+
             # 雨云的「人机验证」卡片是自定义组件，文字可能挂在 shadow DOM 里，
             # Selenium 的 find_elements 穿不透 shadowRoot，只能靠页面内 JS 递归查找。
             JS_CLICK_VERIFY = """
@@ -3145,7 +3187,28 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                 if human_verify_clicks >= 3:
                     return False
 
-                # 1) 页面内 JS：穿透 shadow DOM 找「点击验证」并点击
+                # 1) Cap.js 的 cap-widget：按真实坐标点 .captcha-trigger
+                try:
+                    cap = driver.execute_script(JS_CAP_INFO)
+                except Exception:
+                    cap = None
+                if cap and cap.get("w", 0) > 0 and cap.get("h", 0) > 0 and not cap.get("disabled"):
+                    state = cap.get("state") or "idle"
+                    if state == "error":
+                        time.sleep(2)
+                        try:
+                            cap = driver.execute_script(JS_CAP_INFO) or cap
+                        except Exception:
+                            pass
+                    if _click_at(cap.get("x", 0), cap.get("y", 0)):
+                        human_verify_clicks += 1
+                        logger_adapter.info(
+                            f"点击 Cap 人机验证（state={state}，"
+                            f"文案={escape_log_text(cap.get('label') or '')}，"
+                            f"第 {human_verify_clicks} 次）")
+                        return True
+
+                # 2) 页面内 JS：穿透 shadow DOM 找「点击验证」并点击
                 try:
                     res = driver.execute_script(JS_CLICK_VERIFY) or {}
                 except Exception:
@@ -3195,7 +3258,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                 iframe_dump_done[0] = True
                 return False
 
-            poll_deadline = time.time() + 60
+            poll_deadline = time.time() + 90
             # 诊断用：记录页面状态文案的变化，签到失败时能直接看出前端到底显示了什么，
             # 而不是只有一句“未确认签到完成”
             last_status = None

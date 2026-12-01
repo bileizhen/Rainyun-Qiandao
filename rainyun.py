@@ -3074,6 +3074,39 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
 
             # 轮询签到结果：验证码 iframe 可能因网络慢迟到（旧版 t_verify 加载框同理），
             # wait_captcha_or_modal 的 8 秒窗口可能错过，这里持续检测真实验证码弹窗。
+            human_verify_clicks = 0
+
+            def try_click_human_verify():
+                """雨云自研的「人机验证 → 点击验证」小弹窗（不是腾讯 tcaptcha iframe）。
+
+                点一下「点击验证」的文案元素即可；点不到就点它的父级容器。
+                返回 True 表示这次确实点了一下。
+                """
+                nonlocal human_verify_clicks
+                if human_verify_clicks >= 3:
+                    return False
+                try:
+                    elems = driver.find_elements(
+                        By.XPATH,
+                        "//*[normalize-space(text())='点击验证' or normalize-space(text())='请完成验证']")
+                except Exception:
+                    return False
+                for el in elems:
+                    try:
+                        if not el.is_displayed():
+                            continue
+                        driver.execute_script(
+                            "arguments[0].scrollIntoView({block:'center'});", el)
+                        try:
+                            el.click()
+                        except Exception:
+                            driver.execute_script("arguments[0].click();", el)
+                        human_verify_clicks += 1
+                        return True
+                    except Exception:
+                        continue
+                return False
+
             poll_deadline = time.time() + 60
             # 诊断用：记录页面状态文案的变化，签到失败时能直接看出前端到底显示了什么，
             # 而不是只有一句“未确认签到完成”
@@ -3131,6 +3164,11 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                                 break
                         except Exception:
                             continue
+                    # 雨云自研人机验证：点一下「点击验证」才会放行
+                    if try_click_human_verify():
+                        logger_adapter.info(
+                            f"检测到人机验证弹窗，已点击『点击验证』（第 {human_verify_clicks} 次）")
+                        time.sleep(2)
                 logger_adapter.warning("等待签到完成中...")
             else:
                 if not captcha_done:

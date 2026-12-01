@@ -3075,14 +3075,23 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             # 轮询签到结果：验证码 iframe 可能因网络慢迟到（旧版 t_verify 加载框同理），
             # wait_captcha_or_modal 的 8 秒窗口可能错过，这里持续检测真实验证码弹窗。
             poll_deadline = time.time() + 60
+            # 诊断用：记录页面状态文案的变化，签到失败时能直接看出前端到底显示了什么，
+            # 而不是只有一句“未确认签到完成”
+            last_status = None
+            last_task_text = None
+            status_found = False
             while time.time() < poll_deadline:
                 time.sleep(3)
                 if is_new_ui:
                     try:
                         status_text = driver.find_element(
                             By.CSS_SELECTOR, ".daily-check-in__status").text.strip()
+                        status_found = True
                     except Exception:
                         status_text = ""
+                    if status_text != last_status:
+                        last_status = status_text
+                        logger_adapter.info(f"签到状态文案: [{escape_log_text(status_text)}]")
                     if "已领取" in status_text:
                         logger_adapter.info(f"签到确认成功（{escape_log_text(status_text)}）")
                         break
@@ -3090,6 +3099,9 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                         new_text = driver.find_element(By.CSS_SELECTOR, NEW_TASK_CSS).text.strip()
                     except Exception:
                         new_text = ""
+                    if new_text != last_task_text:
+                        last_task_text = new_text
+                        logger_adapter.info(f"签到按钮文案: [{escape_log_text(new_text)}]")
                     if "已完成" in new_text:
                         logger_adapter.info("按钮已变为“已完成”，签到确认成功")
                         break
@@ -3098,6 +3110,9 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                         btn_text = " ".join(driver.find_element(By.XPATH, OLD_TASK_XPATH).text.split())
                     except Exception:
                         btn_text = ""
+                    if btn_text != last_task_text:
+                        last_task_text = btn_text
+                        logger_adapter.info(f"签到按钮文案: [{escape_log_text(btn_text)}]")
                     if btn_text == "已完成":
                         logger_adapter.info("按钮已变为“已完成”，签到确认成功")
                         break
@@ -3120,7 +3135,14 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             else:
                 if not captcha_done:
                     # 既没处理验证码也没确认“已领取/已完成”，奖励必然未领取，抛错走重试
-                    raise TimeoutException("轮询 60 秒未确认签到完成（验证码未触发且未见已领取）")
+                    if is_new_ui and not status_found:
+                        detail = "未找到 .daily-check-in__status 元素，前端结构可能已改版"
+                    elif is_new_ui:
+                        detail = f"最后状态文案: [{escape_log_text(last_status or '')}]，按钮: [{escape_log_text(last_task_text or '')}]"
+                    else:
+                        detail = f"最后按钮文案: [{escape_log_text(last_task_text or '')}]"
+                    raise TimeoutException(
+                        f"轮询 60 秒未确认签到完成（验证码未触发且未见已领取）｜{detail}")
                 logger_adapter.warning("轮询等待签到完成超时（60秒），验证码已通过，继续后续流程")
         else:
             # 命中 已完成/已领取 才按已签到跳过；文案未识别说明前端变版、状态未知——

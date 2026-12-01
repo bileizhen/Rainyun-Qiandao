@@ -176,7 +176,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: checkin-logs-${{ github.run_number }}
-          path: logs/
+          path: |
+            logs/
+            temp/screenshots/
+          if-no-files-found: ignore
           retention-days: 7
 
       # 13. 仓库保活（GitHub 规则：公开仓库 60 天无 commit 推送会自动禁用 scheduled workflow；

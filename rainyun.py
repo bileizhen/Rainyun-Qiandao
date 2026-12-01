@@ -3076,19 +3076,13 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             # wait_captcha_or_modal 的 8 秒窗口可能错过，这里持续检测真实验证码弹窗。
             human_verify_clicks = 0
 
-            def try_click_human_verify():
-                """雨云自研的「人机验证 → 点击验证」小弹窗（不是腾讯 tcaptcha iframe）。
+            SHOOT_XP = ("//*[contains(normalize-space(text()), '点击验证')"
+                        " or contains(normalize-space(text()), '请完成验证')]")
 
-                点一下「点击验证」的文案元素即可；点不到就点它的父级容器。
-                返回 True 表示这次确实点了一下。
-                """
-                nonlocal human_verify_clicks
-                if human_verify_clicks >= 3:
-                    return False
+            def _click_text_now():
+                """在当前 frame 上下文里找『点击验证』并点击。"""
                 try:
-                    elems = driver.find_elements(
-                        By.XPATH,
-                        "//*[normalize-space(text())='点击验证' or normalize-space(text())='请完成验证']")
+                    elems = driver.find_elements(By.XPATH, SHOOT_XP)
                 except Exception:
                     return False
                 for el in elems:
@@ -3101,10 +3095,56 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                             el.click()
                         except Exception:
                             driver.execute_script("arguments[0].click();", el)
-                        human_verify_clicks += 1
                         return True
                     except Exception:
                         continue
+                return False
+
+            iframe_dump_done = [False]
+
+            def try_click_human_verify():
+                """雨云自研的「人机验证 → 点击验证」小弹窗。
+
+                该验证组件可能挂在顶层文档，也可能被包在 iframe 里（雨云用的是
+                独立验证组件）；两种都试，并第一次失败时把页面 iframe 清单打进日志。
+                """
+                nonlocal human_verify_clicks
+                if human_verify_clicks >= 3:
+                    return False
+
+                if _click_text_now():
+                    human_verify_clicks += 1
+                    return True
+
+                frames = []
+                try:
+                    frames = driver.find_elements(By.TAG_NAME, "iframe")
+                except Exception:
+                    pass
+
+                for fr in frames:
+                    try:
+                        fid = (fr.get_attribute("id") or "") + "|" + (fr.get_attribute("name") or "")
+                        src = fr.get_attribute("src") or ""
+                        if not iframe_dump_done[0]:
+                            logger_adapter.info(
+                                f"iframe 清单: id/name=[{escape_log_text(fid)}] src=[{escape_log_text(src[:80])}]")
+                        driver.switch_to.frame(fr)
+                    except Exception:
+                        driver.switch_to.default_content()
+                        continue
+                    try:
+                        hit = _click_text_now()
+                    except Exception:
+                        hit = False
+                    finally:
+                        driver.switch_to.default_content()
+                    if hit:
+                        human_verify_clicks += 1
+                        iframe_dump_done[0] = True
+                        return True
+
+                iframe_dump_done[0] = True
                 return False
 
             poll_deadline = time.time() + 60

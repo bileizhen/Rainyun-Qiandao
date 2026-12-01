@@ -3079,6 +3079,39 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             SHOOT_XP = ("//*[contains(normalize-space(text()), '点击验证')"
                         " or contains(normalize-space(text()), '请完成验证')]")
 
+            # 雨云的「人机验证」卡片是自定义组件，文字可能挂在 shadow DOM 里，
+            # Selenium 的 find_elements 穿不透 shadowRoot，只能靠页面内 JS 递归查找。
+            JS_CLICK_VERIFY = """
+            const res = {found:false, clicked:false, pageHasText:false};
+            try { res.pageHasText = (document.body.innerText || '').indexOf('人机验证') >= 0; } catch(e) {}
+            function walk(root, depth){
+              if (depth > 25 || res.clicked) return;
+              let nodes;
+              try { nodes = root.querySelectorAll('*'); } catch(e) { return; }
+              for (const el of nodes){
+                if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+                if (res.clicked) return;
+                const txt = (el.textContent || '').trim();
+                if (txt === '点击验证' || txt === '请完成验证'){
+                  res.found = true;
+                  try { el.click(); res.clicked = true; } catch(e) {}
+                  if (!res.clicked){
+                    try {
+                      ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
+                        const E = (t.indexOf('pointer') === 0) ? PointerEvent : MouseEvent;
+                        el.dispatchEvent(new E(t, {bubbles:true, cancelable:true}));
+                      });
+                      res.clicked = true;
+                    } catch(e) {}
+                  }
+                  return;
+                }
+              }
+            }
+            walk(document, 0);
+            return res;
+            """
+
             def _click_text_now():
                 """在当前 frame 上下文里找『点击验证』并点击。"""
                 try:
@@ -3112,6 +3145,21 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                 if human_verify_clicks >= 3:
                     return False
 
+                # 1) 页面内 JS：穿透 shadow DOM 找「点击验证」并点击
+                try:
+                    res = driver.execute_script(JS_CLICK_VERIFY) or {}
+                except Exception:
+                    res = {}
+                if res.get("clicked"):
+                    human_verify_clicks += 1
+                    logger_adapter.info("在 shadow DOM 内点击了『点击验证』")
+                    return True
+                if res.get("pageHasText") and not iframe_dump_done[0]:
+                    iframe_dump_done[0] = True
+                    logger_adapter.info(
+                        "页面出现「人机验证」但没找到可点的『点击验证』，继续用常规方式兜底")
+
+                # 2) 常规 DOM / iframe 兜底
                 if _click_text_now():
                     human_verify_clicks += 1
                     return True
